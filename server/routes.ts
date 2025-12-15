@@ -3,10 +3,9 @@ import { createServer, type Server } from "http";
 import rateLimit from "express-rate-limit";
 import OpenAI from "openai";
 import dns from "dns";
-import { promisify } from "util";
 import { generateNamesRequestSchema, checkDomainRequestSchema } from "@shared/schema";
 
-const resolveDns = promisify(dns.resolve);
+const resolveAny = dns.promises.resolveAny;
 
 // the newest OpenAI model is "gpt-5" which was released August 7, 2025. do not change this unless explicitly requested by the user
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -18,6 +17,14 @@ export async function registerRoutes(
   app: Express
 ): Promise<Server> {
   
+  const globalLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 100,
+    message: { error: "Too many requests. Please try again later." },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
   const generateLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 10,
@@ -34,12 +41,21 @@ export async function registerRoutes(
     legacyHeaders: false,
   });
 
+  // Apply global limiter to all requests
+  app.use(globalLimiter);
+
   app.get("/api/health", (_req, res) => {
     res.json({ status: "ok", timestamp: new Date().toISOString() });
   });
 
   app.post("/api/generate", generateLimiter, async (req, res) => {
     try {
+      if (!process.env.OPENAI_API_KEY) {
+        return res.status(500).json({
+          error: "Server is missing OPENAI_API_KEY configuration.",
+        });
+      }
+
       const parseResult = generateNamesRequestSchema.safeParse(req.body);
       
       if (!parseResult.success) {
@@ -105,11 +121,18 @@ Return ONLY the names, one per line. No numbering, no explanations.`;
       const results = [];
 
       for (const name of names.slice(0, 50)) {
-        const domain = `${name.toLowerCase().replace(/\s+/g, "")}.com`;
+        const handle = name
+          .toLowerCase()
+          .trim()
+          .replace(/\s+/g, "")
+          .replace(/[^a-z0-9-]/g, "");
+        const domain = `${handle}.com`;
         let available = true;
 
         try {
-          await resolveDns(domain, "A");
+          // Check for ANY DNS record type (A, AAAA, MX, NS, etc.)
+          // If anything resolves, the domain is not available.
+          await resolveAny(domain);
           available = false;
         } catch (error: any) {
           if (error.code === "ENOTFOUND" || error.code === "ENODATA") {
@@ -121,7 +144,7 @@ Return ONLY the names, one per line. No numbering, no explanations.`;
 
         const affiliateLink =
           available && AFFILIATE_ID
-            ? `https://www.namecheap.com/?aff=${AFFILIATE_ID}&domain=${domain}`
+            ? `https://www.namecheap.com/?aff=${encodeURIComponent(AFFILIATE_ID)}&domain=${encodeURIComponent(domain)}`
             : null;
 
         results.push({
