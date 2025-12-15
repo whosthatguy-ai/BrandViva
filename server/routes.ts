@@ -41,8 +41,8 @@ export async function registerRoutes(
     legacyHeaders: false,
   });
 
-  // Apply global limiter to all requests
-  app.use(globalLimiter);
+  // Apply global limiter only to API routes (avoid throttling static assets / Vite HMR)
+  app.use("/api", globalLimiter);
 
   app.get("/api/health", (_req, res) => {
     res.json({ status: "ok", timestamp: new Date().toISOString() });
@@ -125,7 +125,20 @@ Return ONLY the names, one per line. No numbering, no explanations.`;
           .toLowerCase()
           .trim()
           .replace(/\s+/g, "")
-          .replace(/[^a-z0-9-]/g, "");
+          .replace(/[^a-z0-9-]/g, "")
+          .slice(0, 63);
+
+        if (!handle) {
+          results.push({
+            name,
+            domain: "",
+            available: false,
+            affiliateLink: null,
+            status: "Invalid name",
+          });
+          continue;
+        }
+
         const domain = `${handle}.com`;
         let available = true;
 
